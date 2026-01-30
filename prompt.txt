@@ -1,0 +1,184 @@
+Escribe una aplicación web completa y funcional utilizando el framework Streamlit conectada a una base de datos SQLite en data/data_base.db
+
+SECCIÓN CONTEXTO:
+
+Contexto de la Base de Datos.
+
+	-Descripción de Tablas y Atributos
+
+	i. Tabla: Proveedor
+	Representa a las entidades o personas externas que prestan servicios o suministran bienes.
+		PK: id_proveedor
+	Atributos:
+		nombre_rz: Razón social o nombre del proveedor.
+		cc_nit: Documento de identificación (Cédula de Ciudadanía o Número de Identificación Tributaria).
+
+	ii. Tabla: Usuario
+	Representa a las personas internas de la organización que gestionan el sistema (supervisores, administradores, etc.).
+		PK: id_usuario. Identificador único del usuario.
+	Atributos:
+		nombre, cargo: Datos personales y laborales.
+		nombre_usuario, pass: Credenciales de acceso (usuario y contraseña por ahora no encriptada).
+		rol: Define los permisos (ej. Administrador, Supervisor, Consulta).
+		email, celular: Datos de contacto.
+
+	iii. Tabla: Posición
+	Esta tabla almacena la información presupuestal y financiera. Define el origen de los recursos.
+		PK: id_posicion. Identificador único de la imputación presupuestal.
+	Atributos:
+		numero, vigencia: Identificación y año fiscal del recurso.
+		RPC (Registro Presupuestal de Compromiso) y CDP (Certificado de Disponibilidad Presupuestal): Códigos claves en la gestión pública para reservar dinero.
+		meta_area_funcional, proyecto_inv_producto: Clasificadores para saber a qué proyecto o área pertenece el gasto.
+		fondo, CPPET, entidad: Fuentes de financiación.
+		actividad: Acción específica que se financia.
+
+	iv. Tabla: Contrato
+	Es la entidad central del modelo. Conecta quién hace el trabajo (Proveedor), quién lo supervisa (Usuario) y con qué dinero se paga (Posición).
+		PK: id_contrato. Identificador único del contrato.
+	Atributos:
+		concepto_pc, n_contrato: Concepto precontractual que es un código numérico y el código del contrato alfanumerico.
+		objeto: Descripción textual de lo que se contrata.
+		valor_total: El monto económico total del contrato.
+
+	v. Tabla: Reportes
+	Representa el seguimiento, ejecución o pagos parciales asociados a un contrato en el tiempo.
+		PK: id_reporte. Identificador único del reporte.
+	Atributos:
+		fecha_reporte: Cuándo se generó el registro.
+		usuario_creador: El id del usuario que creo el reporte.
+		mes_reportado, año_reportado: Periodo que cubre el informe.
+		cantidad_reportada: Dinero en pesos colombianos.
+		borrado: Un campo de "borrado lógico" booleano para ocultar reportes eliminados sin eliminarlos físicamente de la base de datos.
+		fecha_modificado: Cuándo se eliminó el registro. (Nulo si el registro no se ha eliminado)
+		usuario_modificador: El id del usuario que eliminó el reporte
+		 
+
+Relaciones:
+    1. Proveedor -> Contrato (1:N)
+        ◦ Relación: Un Proveedor puede tener múltiples Contratos, pero cada contrato pertenece a un único proveedor.
+        ◦ Técnicamente: La tabla Contrato debe contener una columna id_provedor.
+    2. Usuario ->Contrato (1:N)
+        ◦ Relación: Un Usuario (ej. un supervisor) puede estar a cargo de muchos Contratos.
+        ◦ Técnicamente: La tabla Contrato debe contener una columna id_usuario.
+    3. Posición -> Contrato (N:1)
+        ◦ Relación: Un contrato está asociado a varias posiciones.
+        ◦ Técnicamente: La tabla Posición debe contener una columna id_contrato para .
+    5. Posición -> Reportes (1:N)
+        ◦ Relación: Una posición puede tener asociados varios reportes.
+        ◦ Técnicamente: La tabla Reporte debe contener la columna id_posicion.
+
+
+SECCIÓN Requerimientos Funcionales:
+
+A. Autenticación y Roles:
+
+Pantalla de Login.
+- Valida usando la tabla "Usuarios" (user, pass).
+- Lógica de Rol:
+	 Administrador [admin]: El administrador puede crear usuarios y contratos y ver toda la información en el dashboard, además puede añadir y eliminar reportes asociados a cualquier contrato.
+	 Supervisor [n_user]: El usuario supervisor puede crear contratos y verá solo la información de los contratos que estén asociados a su usuario tanto en el dashboard como en el historial, puede añadir y eliminar reportes de los contratos que tenga asociados.
+	 Observador [read_only]: Podrá ver toda la información en el dashboard y del historial pero no podrá añadir ningún registro ni realizar ningún cambio.
+
+B. Dashboard Principal (Vista de Grilla) por año:
+	Genera una tabla interactiva (Data Grid) que muestre una fila por contrato con las siguientes columnas:
+	1. Código del Contrato (n_contrato).
+	2. Supervisor (Nombre del usuario asociado al contrato, id_usuario -> nombre).
+	3. Valor Contrato (valor_total).
+	4. Columnas Dinámicas por Mes: (Ene, Feb, Mar...) mostrando la suma de pagos realizados en ese mes para las posiciones de ese contrato.
+		nota: Inicialmente solo se ven los contratos, pero debe poder interactuarse con la fila correspondiente y ver el valor por posiciones.
+	5. Total Pagado: Sumatoria de todos los pagos asociados a cada contrato.
+	6. Saldo Restante Valor Contrato - Total Pagado: 
+		nota: Si el saldo es negativo, resaltar en rojo.
+
+C. Menú para añadir datos.
+	i. Usuarios.
+		- Un menu para crear usuarios.
+		- Se podrá registrar:
+			nombre
+			cargo
+			nombre_usuario
+			pass (Esta debe escribirse dos veces)
+			rol (Debe haber una lista desplegable donde se pueda seleccionar Administrador [admin], Supervisor [n_user] u Observador [read_only].)
+			email
+			celular
+		
+		Nota: Todos los campos son obligatorios.
+
+	ii. Proveedores.
+		- Un menu para crear proveedores.
+		- Se podrá registrar:
+		nombre_rz (Alfanumérico)
+		cc_nit (Numérico).
+
+
+	ii. Contratos.
+		- Un menu para crear usuarios donde se puedan registrar todos los datos de usuarios.
+		- Se podrá registrar:
+			concepto_pc (Código numérico)
+			n_contrato (código alfanumerico)
+			objeto (Descripción textual de lo que se contrata.)
+			valor_total (El monto económico total del contrato.)
+			supervisor (Un menú desplegable donde se pueda seleccionar cualquiera de los usarios registrados menos los que tienen rol "read_only", si el usuario tiene rol "n_user" solo podrá seleccionarse a sí mismo)
+			proveedor (Un menú desplegable donde se pueda seleccionar cualquiera de los proveedores registrados)
+
+		ii.1 Posiciones.
+			- En el mismo menú de creación de contratos debe haber un sub-menú para añadir "posiciones" al contrato.
+			- Se registrará al añadir cada posición:
+					numero (automatico consecutivo comenzando en 1)
+					vigencia (año)
+					RPC (Registro Presupuestal de Compromiso ; Código numérico ; Debe poder seleccionarse uno existente o digitar si no existe) 
+					CDP (Certificado de Disponibilidad Presupuestal ; Código numérico ; Debe poder seleccionarse uno existente o digitar si no existe)
+					meta_area_funcional (Alfanumérico, Tres cuadros de texto separados por "/" los dos primeros corresponden a "Meta" y el tercero a "Área funcional", los dos primeros son numeros enteros y el tercero es alfanumérico ; En todos se debe poder seleccionar uno existente o digitar si no existe)
+					proyecto_inv_producto (Dos cuadros de texto separados por "/" el primero corresponde a "Proyecto de inversión" el segundo a "Producto" ; En todos se debe poder seleccionar uno existente o digitar si no existe)
+					fondo (Alfanumérico ; Debe poder seleccionarse uno existente o digitar si no existe)
+					CPPET (Alfanumérico ; Debe poder seleccionarse uno existente o digitar si no existe)
+					entidad (Alfanumérico ; Debe poder seleccionarse uno existente o digitar si no existe)
+					actividad (Alfanumérico ; Debe poder seleccionarse uno existente o digitar si no existe)
+		
+		Nota: Un contrato debe tener al menos una posición registrada para ser creado.
+
+D. Menu para modificación de la información de usu
+
+
+D. Menu de reportes de pagos.
+Consiste en un menu donde aparezcan los contratos, al seleccionar el contrato el usuario debe poder registrar pagos a cada posición asociada al contrato.
+Deben aparecer todas las posiciones asociadas al contrato, un resumen de los pagos ya reportados para posición un menú simple donde el usuario pueda seleccionar a qué mes y qué año corresponde el reporte. Al reportar el pago se guardará la fecha y hora actual del reporte.
+Debe haber opción borrar reportes existentes. Si el reporte es modificado se debe cambiar el booleano "borrado" a "true" y se debe registrar "fecha_borrado".
+Los registros con el valor borrado en "true" no deben ser tenidos en cuenta para ningún calculo ni visualización, su único proposito es historial y registro de cambios.
+
+E. Historial.
+Consiste en una interfaz donde se muestre todo el historial de cambios, agregaciones y eliminaciones organizadas por fecha con el autor del cambio.
+Este menú debe tener los siguientes filtros:
+	- rango de fechas.
+	- usuario (nombre, si el usuario tiene rol "n_user" solo podrá verse a sí mismo en este filtro)
+	- contrato (n_contrato, si el usuario tiene rol "n_user" solo podrá verse los contratos que tenga asociados)
+
+
+
+SECCIÓN Requerimientos Técnicos
+
+- Streamlit: gestiona el `session_state` para mantener la sesión del usuario activa.
+- El código debe ser modular y debe seguir la siguiente estructura:
+			nombre-de-tu-app/
+			├
+			├
+			├── app.py                   # Archivo principal de Streamlit.
+			├── data/                    # Carpeta para la base de datos.
+			│   └── data_base.db         
+			├── src/                     # Código fuente modular
+			│   ├── __init__.py
+			│   ├── database_logic.py    # Funciones para consultas SQL (CRUD)
+			│   
+			└── .streamlit/              # Configuraciones visuales de Streamlit
+				└── config.toml
+
+- Crea la base de datoe en blanco con un usuario para iniciar:
+	nombre : admin
+	cargo : admin
+	nombre_usuario: admin
+	pass : admin
+	rol : admin
+	email : null
+	celular : null
+
+- El nombre de la aplicación es AireContratos0.
