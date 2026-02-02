@@ -182,3 +182,36 @@ SECCIÓN Requerimientos Técnicos
 	celular : null
 
 - El nombre de la aplicación es AireContratos0.
+
+
+Añade una sección llamada "Carga masiva de datos", en ella se podrá importar un fichero de excel que contendrá, además de otras columnas no relevantes, las siguientes columnas con su relación a la estructura de datos usada en el programa:
+
+Nombre de la columna Excel // Nombre de la columna en la bd -> Entidad relacionada (Tabla) // Descripción
+
+"Proveedor" // "nombre_rz" -> proveedor // Nombre del proveedor
+"Supervisor" // "nombre" -> usuario // Nombre del usuario
+
+
+"N° concepto precontractual" // "concepto_pc" -> contrato // Concepto precontractual del contrato.
+"N° de contrato" // "n_contrato" -> contrato // Código identificador del contrato.
+"Objeto contractual" // "objeto" -> contrato // Descripción de lo que se pretende con el contrato
+
+
+"Posición" // "numero" -> posicion // Numero de la posición asociada a un contrato.
+"Vigencia" // "vigencia" -> posicion // Año de vigencia de la posición.
+"Entidad" // "entidad" -> posicion // Código de la entidad asociada a la posición.
+"Área funcional" // "meta_area_funcional" -> posicion // Código de la meta y el área funcional asociada a la posicion.
+"Producto" // "proyecto_inv_producto" -> posicion // Código del proyecto de inversión y producto. 
+"Actividad" // "actividad" -> posicion // Descripción de la actividad asociada a cada posición.
+"Fondo" // "fondo" -> posicion // Código del fondo asociado a la posición.
+"CCPET" // "cppet" -> posicion // Código relacionado con presupuesto.
+"Valor total " // "valor_posicion" -> posicion // Valor asociado a la posición.
+"CDP" // "cdp" -> posicion // Código presupuestal.
+"RPC" // "rpc" -> posicion //  Código presupuestal.
+
+Instrucciones adicionales:
+
+
+
+
+

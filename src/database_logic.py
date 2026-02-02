@@ -72,6 +72,8 @@ def init_db():
             cppet TEXT,
             entidad TEXT,
             actividad TEXT,
+            valor_posicion REAL DEFAULT 0,
+            borrado BOOLEAN DEFAULT 0,
             FOREIGN KEY (id_contrato) REFERENCES contrato (id_contrato)
         )
     ''')
@@ -134,6 +136,16 @@ def init_db():
             except Exception as e:
                 print(f"Error migrando tabla {table}: {e}")
 
+    # --- Migration for 'valor_posicion' ---
+    try:
+        c.execute("SELECT valor_posicion FROM posicion LIMIT 1")
+    except sqlite3.OperationalError:
+        try:
+            c.execute("ALTER TABLE posicion ADD COLUMN valor_posicion REAL DEFAULT 0")
+            print("Columna 'valor_posicion' agregada a tabla posicion")
+        except Exception as e:
+            print(f"Error migrando tabla posicion (valor_posicion): {e}")
+
     # Default Admin User
     c.execute("SELECT * FROM usuario WHERE nombre_usuario = 'admin'")
     if not c.fetchone():
@@ -182,14 +194,16 @@ def create_proveedor(nombre_rz, cc_nit):
     finally:
         conn.close()
 
-def create_contrato(id_proveedor, id_usuario, concepto_pc, n_contrato, objeto, valor_total):
+def create_contrato(id_proveedor, id_usuario, concepto_pc, n_contrato, objeto):
     conn = get_connection()
     c = conn.cursor()
     try:
+        # valor_total column still exists in DB but we ignore it or set to 0. 
+        # Schema definition has it, so we can insert 0.
         c.execute('''
             INSERT INTO contrato (id_proveedor, id_usuario, concepto_pc, n_contrato, objeto, valor_total)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (id_proveedor, id_usuario, concepto_pc, n_contrato, objeto, valor_total))
+            VALUES (?, ?, ?, ?, ?, 0)
+        ''', (id_proveedor, id_usuario, concepto_pc, n_contrato, objeto))
         contract_id = c.lastrowid
         conn.commit()
         return contract_id
@@ -198,13 +212,13 @@ def create_contrato(id_proveedor, id_usuario, concepto_pc, n_contrato, objeto, v
     finally:
         conn.close()
 
-def create_posicion(id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad):
+def create_posicion(id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad, valor):
     conn = get_connection()
     c = conn.cursor()
     c.execute('''
-        INSERT INTO posicion (id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad))
+        INSERT INTO posicion (id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad, valor_posicion)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (id_contrato, numero, vigencia, rpc, cdp, meta_area_funcional, proyecto_inv_producto, fondo, cppet, entidad, actividad, valor))
     conn.commit()
     conn.close()
 
@@ -243,18 +257,20 @@ def get_available_years():
 def get_contratos_dashboard(user_id=None, role='admin', year=None, filter_user_id=None):
     conn = get_connection()
     
+    # Calculate total value from positions
     query = """
     SELECT 
         c.id_contrato,
         c.n_contrato,
         u.nombre as supervisor,
-        c.valor_total,
+        COALESCE(SUM(p.valor_posicion), 0) as valor_total,
         c.objeto,
         pr.nombre_rz as proveedor_nombre,
         c.id_usuario
     FROM contrato c
     LEFT JOIN usuario u ON c.id_usuario = u.id_usuario
     LEFT JOIN proveedor pr ON c.id_proveedor = pr.id_proveedor
+    LEFT JOIN posicion p ON c.id_contrato = p.id_contrato AND p.borrado = 0
     WHERE c.borrado = 0
     """
     
@@ -266,6 +282,8 @@ def get_contratos_dashboard(user_id=None, role='admin', year=None, filter_user_i
     if filter_user_id:
         query += " AND c.id_usuario = ?"
         params.append(filter_user_id)
+        
+    query += " GROUP BY c.id_contrato"
         
     df_contratos = pd.read_sql_query(query, conn, params=params)
     
@@ -315,7 +333,8 @@ def get_posiciones_dashboard(user_id=None, role='admin', year=None, filter_user_
         p.meta_area_funcional,
         p.proyecto_inv_producto,
         p.fondo,
-        p.actividad
+        p.actividad,
+        p.valor_posicion
     FROM posicion p
     JOIN contrato c ON p.id_contrato = c.id_contrato
     LEFT JOIN usuario u ON c.id_usuario = u.id_usuario
@@ -367,7 +386,7 @@ def get_posiciones_dashboard(user_id=None, role='admin', year=None, filter_user_
 
 def get_posiciones_por_contrato(id_contrato):
     conn = get_connection()
-    df = pd.read_sql_query("SELECT * FROM posicion WHERE id_contrato = ?", conn, params=(id_contrato,))
+    df = pd.read_sql_query("SELECT * FROM posicion WHERE id_contrato = ? AND borrado = 0", conn, params=(id_contrato,))
     conn.close()
     return df
 
@@ -431,6 +450,34 @@ def get_full_history(start_date=None, end_date=None, user_id=None, contract_code
     return df
 
 # --- Update (Delete/Modify) ---
+def update_posicion(id_posicion, vigencia, rpc, cdp, meta_area, proy_prod, fondo, cppet, entidad, actividad, valor, usuario_modificador):
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute('''
+        UPDATE posicion 
+        SET vigencia=?, rpc=?, cdp=?, meta_area_funcional=?, proyecto_inv_producto=?, fondo=?, cppet=?, entidad=?, actividad=?, valor_posicion=?
+        WHERE id_posicion=?
+    ''', (vigencia, rpc, cdp, meta_area, proy_prod, fondo, cppet, entidad, actividad, valor, id_posicion))
+    conn.commit()
+    conn.close()
+    log_auditoria(usuario_modificador, "EDITAR", "posicion", f"Posicion ID {id_posicion} actualizada")
+    return True
+
+def delete_posicion(id_posicion, usuario_modificador):
+    conn = get_connection()
+    c = conn.cursor()
+    # Check for reports
+    c.execute("SELECT COUNT(*) FROM reportes WHERE id_posicion = ? AND borrado = 0", (id_posicion,))
+    if c.fetchone()[0] > 0:
+        conn.close()
+        return False, "No se puede borrar la posición porque tiene reportes activos."
+        
+    c.execute("UPDATE posicion SET borrado = 1 WHERE id_posicion = ?", (id_posicion,))
+    conn.commit()
+    conn.close()
+    log_auditoria(usuario_modificador, "BORRAR", "posicion", f"Posicion ID {id_posicion} borrada")
+    return True, "Posición borrada."
+
 def delete_reporte(id_reporte, usuario_modificador):
     conn = get_connection()
     c = conn.cursor()
@@ -522,14 +569,14 @@ def delete_proveedor(id_proveedor, usuario_modificador):
     return True
 
 # Contratos
-def update_contrato(id_contrato, n_contrato, objeto, valor_total, id_proveedor, id_usuario_sup, usuario_modificador):
+def update_contrato(id_contrato, n_contrato, objeto, id_proveedor, id_usuario_sup, usuario_modificador):
     conn = get_connection()
     c = conn.cursor()
     c.execute('''
         UPDATE contrato 
-        SET n_contrato=?, objeto=?, valor_total=?, id_proveedor=?, id_usuario=?
+        SET n_contrato=?, objeto=?, id_proveedor=?, id_usuario=?
         WHERE id_contrato=?
-    ''', (n_contrato, objeto, valor_total, id_proveedor, id_usuario_sup, id_contrato))
+    ''', (n_contrato, objeto, id_proveedor, id_usuario_sup, id_contrato))
     conn.commit()
     conn.close()
     log_auditoria(usuario_modificador, "EDITAR", "contrato", f"Contrato ID {id_contrato} ({n_contrato}) actualizado")

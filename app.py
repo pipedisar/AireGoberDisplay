@@ -163,11 +163,15 @@ def view_dashboard():
 
         for _, pos in df_pos_dash.iterrows():
             pid = pos['id_posicion']
+            valor_pos = pos['valor_posicion'] if pd.notnull(pos['valor_posicion']) else 0.0
+            
             row = {
                 'Contrato': pos['n_contrato'],
+                'Numero Pos.':pos['numero'],
                 'Supervisor': pos['supervisor'],
                 'RPC': pos['rpc'],
                 'CDP': pos['cdp'],
+                'Valor Posición': valor_pos,
                 'Meta/Area': pos['meta_area_funcional'],
                 'Proyecto': pos['proyecto_inv_producto'],
                 'Actividad': pos['actividad']
@@ -184,6 +188,7 @@ def view_dashboard():
                     row[mes] = 0.0
             
             row['Total Pagado'] = total_pagado
+            row['Saldo Restante'] = valor_pos - total_pagado
             rows_pos.append(row)
             
         df_display_pos = pd.DataFrame(rows_pos)
@@ -191,9 +196,11 @@ def view_dashboard():
         # Display
         st.dataframe(
             df_display_pos.style.format({
+                'Valor Posición': '${:,.2f}',
                 'Total Pagado': '${:,.2f}',
+                'Saldo Restante': '${:,.2f}',
                 **{m: '${:,.2f}' for m in months}
-            }),
+            }).applymap(lambda x: 'color: red;' if isinstance(x, (int, float)) and x < 0 else '', subset=['Saldo Restante']),
             use_container_width=True
         )
         
@@ -287,7 +294,7 @@ def view_contracts():
     with col1:
         n_contrato = st.text_input("No. Contrato")
         concepto_pc = st.text_input("Concepto Precontractual")
-        valor_total = st.number_input("Valor Total", min_value=0.0, format="%.2f")
+        # Valor total removed for contract, calculated by positions
     with col2:
         prov_opts = proveedores['nombre_rz'].tolist()
         prov_sel = st.selectbox("Proveedor", prov_opts)
@@ -345,6 +352,9 @@ def view_contracts():
         entidad = select_or_input("Entidad", pos_options['entidad'], "pos_entidad")
         actividad = select_or_input("Actividad", pos_options['actividad'], "pos_actividad")
         
+        c_val, _ = st.columns([1, 3])
+        valor_pos = c_val.number_input("Valor Posición ($)", min_value=0.0, format="%.2f")
+        
         if st.button("Agregar Posición a la Lista"):
             if not rpc or not cdp or not meta or not proy:
                 st.error("Por favor complete los campos obligatorios de la posición (RPC, CDP, Meta, Proyecto).")
@@ -354,14 +364,20 @@ def view_contracts():
                     'meta_area_funcional': meta_area_in,
                     'proyecto_inv_producto': proy_prod_in,
                     'fondo': fondo, 'cppet': cppet,
-                    'entidad': entidad, 'actividad': actividad
+                    'entidad': entidad, 'actividad': actividad,
+                    'valor': valor_pos
                 })
                 st.success("Posición agregada temporalmente.")
 
     # Show temp positions
     if st.session_state['temp_posiciones']:
         st.write("Posiciones a guardar:")
-        st.table(pd.DataFrame(st.session_state['temp_posiciones']))
+        df_temp = pd.DataFrame(st.session_state['temp_posiciones'])
+        st.table(df_temp)
+        
+        total_contract = df_temp['valor'].sum()
+        st.metric("Valor Total Estimado del Contrato", f"${total_contract:,.2f}")
+        
         if st.button("Limpiar Lista de Posiciones"):
             st.session_state['temp_posiciones'] = []
             st.rerun()
@@ -376,14 +392,14 @@ def view_contracts():
             pid = proveedores[proveedores['nombre_rz'] == prov_sel].iloc[0]['id_proveedor']
             uid = usuarios[usuarios['nombre'] == sup_sel].iloc[0]['id_usuario']
             
-            cid = db.create_contrato(pid, uid, concepto_pc, n_contrato, objeto, valor_total)
+            cid = db.create_contrato(pid, uid, concepto_pc, n_contrato, objeto)
             if cid:
                 # Save positions
                 for i, pos in enumerate(st.session_state['temp_posiciones']):
                     db.create_posicion(
                         cid, i+1, pos['vigencia'], pos['rpc'], pos['cdp'],
                         pos['meta_area_funcional'], pos['proyecto_inv_producto'],
-                        pos['fondo'], pos['cppet'], pos['entidad'], pos['actividad']
+                        pos['fondo'], pos['cppet'], pos['entidad'], pos['actividad'], pos['valor']
                     )
                 st.session_state['temp_posiciones'] = []
                 st.success(f"Contrato {n_contrato} creado exitosamente con sus posiciones.")
@@ -425,15 +441,15 @@ def view_reports():
     
     # Position Summary Table
     st.subheader("📋 Resumen de Posiciones")
-    df_summary = df_pos[['proyecto_inv_producto', 'actividad', 'fondo', 'meta_area_funcional']].copy()
-    df_summary.columns = ["Proyecto de Inversión / Producto", "Actividad", "Fondo", "Meta"]
-    st.dataframe(df_summary, use_container_width=True)
+    df_summary = df_pos[['proyecto_inv_producto', 'actividad', 'fondo', 'meta_area_funcional', 'valor_posicion']].copy()
+    df_summary.columns = ["Proyecto de Inversión / Producto", "Actividad", "Fondo", "Meta", "Valor"]
+    st.dataframe(df_summary.style.format({'Valor': '${:,.2f}'}), use_container_width=True)
 
     st.divider()
     st.subheader("📝 Nuevo Reporte")
         
     # Select Position for Report
-    df_pos['label'] = df_pos.apply(lambda x: f"Pos #{x['numero']} - {x['rpc']} - {x['actividad']}", axis=1)
+    df_pos['label'] = df_pos.apply(lambda x: f"Pos #{x['numero']} - {x['rpc']} - {x['actividad']} (${x['valor_posicion']:,.2f})", axis=1)
     pos_sel_label = st.selectbox("Seleccione Posición Presupuestal a Reportar", df_pos['label'])
     pos_id = df_pos[df_pos['label'] == pos_sel_label].iloc[0]['id_posicion']
 
@@ -507,7 +523,7 @@ def view_edit_delete():
                 # Fields
                 new_n_contrato = st.text_input("No. Contrato", value=c_row['n_contrato'])
                 new_objeto = st.text_area("Objeto", value=c_row['objeto'])
-                new_valor = st.number_input("Valor Total", value=c_row['valor_total'])
+                st.metric("Valor Total (Suma de Posiciones)", f"${c_row['valor_total']:,.2f}")
                 
                 # FKs
                 provs = db.get_all_proveedores()
@@ -535,10 +551,54 @@ def view_edit_delete():
                     pid = provs[provs['nombre_rz'] == new_prov].iloc[0]['id_proveedor']
                     uid = usrs[usrs['nombre'] == new_sup].iloc[0]['id_usuario']
                     
-                    db.update_contrato(c_row['id_contrato'], new_n_contrato, new_objeto, new_valor, pid, uid, user_id)
+                    db.update_contrato(c_row['id_contrato'], new_n_contrato, new_objeto, pid, uid, user_id)
                     st.success("Contrato actualizado.")
                     time.sleep(1)
                     st.rerun()
+
+            # --- Manage Positions ---
+            st.divider()
+            st.subheader("Gestionar Posiciones Presupuestales")
+            posiciones = db.get_posiciones_por_contrato(c_row['id_contrato'])
+
+            if posiciones.empty:
+                st.info("Este contrato no tiene posiciones activas.")
+            else:
+                for idx, pos in posiciones.iterrows():
+                    with st.expander(f"Posición #{pos['numero']} - {pos['rpc']} (${pos['valor_posicion']:,.2f})"):
+                        with st.form(f"edit_pos_form_{pos['id_posicion']}"):
+                            c1, c2, c3 = st.columns(3)
+                            p_vigencia = c1.number_input("Vigencia", value=pos['vigencia'])
+                            p_rpc = c2.text_input("RPC", value=pos['rpc'])
+                            p_cdp = c3.text_input("CDP", value=pos['cdp'])
+                            
+                            c4, c5 = st.columns(2)
+                            p_meta = c4.text_input("Meta/Area (Año/Meta/Area)", value=pos['meta_area_funcional'])
+                            p_proy = c5.text_input("Proyecto/Prod (Año/Proy/Prod)", value=pos['proyecto_inv_producto'])
+                            
+                            c6, c7, c8, c9 = st.columns(4)
+                            p_fondo = c6.text_input("Fondo", value=pos['fondo'] if pos['fondo'] else "")
+                            p_cppet = c7.text_input("CPPET", value=pos['cppet'] if pos['cppet'] else "")
+                            p_entidad = c8.text_input("Entidad", value=pos['entidad'] if pos['entidad'] else "")
+                            p_actividad = c9.text_input("Actividad", value=pos['actividad'] if pos['actividad'] else "")
+                            
+                            p_valor = st.number_input("Valor Posición ($)", min_value=0.0, value=pos['valor_posicion'] if pd.notnull(pos['valor_posicion']) else 0.0, format="%.2f")
+                            
+                            if st.form_submit_button("💾 Guardar Cambios Posición"):
+                                db.update_posicion(pos['id_posicion'], p_vigencia, p_rpc, p_cdp, p_meta, p_proy, p_fondo, p_cppet, p_entidad, p_actividad, p_valor, user_id)
+                                st.success("Posición actualizada.")
+                                time.sleep(1)
+                                st.rerun()
+
+                        col_del, _ = st.columns([1, 4])
+                        if col_del.button("🗑️ Borrar Posición", key=f"del_pos_{pos['id_posicion']}"):
+                             success, msg = db.delete_posicion(pos['id_posicion'], user_id)
+                             if success:
+                                 st.success(msg)
+                                 time.sleep(1)
+                                 st.rerun()
+                             else:
+                                 st.error(msg)
 
             # Delete outside form to avoid nested form submission issues or accidental deletes
             st.divider()
