@@ -3,6 +3,7 @@ import pandas as pd
 from datetime import datetime
 import src.database_logic as db
 import time
+import difflib
 
 # --- Config ---
 st.set_page_config(
@@ -20,6 +21,14 @@ if 'user' not in st.session_state:
     st.session_state['user'] = None
 
 # --- Helper Functions ---
+def normalize_text(text):
+    if isinstance(text, str):
+        return " ".join(text.split())
+    return text
+
+def similar(a, b):
+    return difflib.SequenceMatcher(None, str(a).lower(), str(b).lower()).ratio()
+
 def select_or_input(label, options, key, placeholder=""):
     selection = st.selectbox(label, options=[""] + sorted(options) + ["➕ Nuevo..."], key=f"sel_{key}", placeholder=placeholder)
     if selection == "➕ Nuevo...":
@@ -48,6 +57,342 @@ def logout():
     st.rerun()
 
 # --- Views ---
+def view_mass_upload():
+    st.header("📤 Carga Masiva de Datos")
+    
+    if 'upload_stage' not in st.session_state:
+        st.session_state['upload_stage'] = 0
+    if 'excel_data' not in st.session_state:
+        st.session_state['excel_data'] = None
+    if 'entity_mapping' not in st.session_state:
+        st.session_state['entity_mapping'] = {'users': {}, 'providers': {}}
+    
+    # --- Stage 0: Upload ---
+    if st.session_state['upload_stage'] == 0:
+        st.info("Por favor cargue un archivo Excel (.xlsx) con las columnas requeridas.")
+        uploaded_file = st.file_uploader("Seleccionar archivo Excel", type=['xlsx'])
+        
+        if uploaded_file:
+            try:
+                df = pd.read_excel(uploaded_file)
+                # Normalize columns to compare easily
+                df.columns = [c.strip() for c in df.columns]
+                
+                # Check required columns (Normalized list)
+                required_cols = [
+                    "Proveedor", "Supervisor", "N° concepto precontractual", 
+                    "N° de contrato", "Objeto contractual", "Posición", 
+                    "Vigencia", "Entidad", "Área funcional", "Producto", 
+                    "Actividad", "Fondo", "CCPET", "Valor total", 
+                    "CDP", "RPC"
+                ]
+                
+                missing = [c for c in required_cols if c not in df.columns]
+                
+                if missing:
+                    st.error(f"Faltan las siguientes columnas en el Excel: {', '.join(missing)}")
+                    st.write("Columnas detectadas:", df.columns.tolist())
+                else:
+                    # Normalize Data content
+                    for col in df.select_dtypes(include=['object']):
+                        df[col] = df[col].apply(normalize_text)
+                    
+                    st.session_state['excel_data'] = df
+                    st.success("Archivo cargado y estructura validada.")
+                    if st.button("Continuar a Resolución de Entidades"):
+                        st.session_state['upload_stage'] = 1
+                        st.rerun()
+            except Exception as e:
+                st.error(f"Error al leer el archivo: {e}")
+
+    # --- Stage 1: Entity Resolution ---
+    elif st.session_state['upload_stage'] == 1:
+                        st.subheader("Resolución de Entidades (Usuarios y Proveedores)")
+                        df = st.session_state['excel_data']
+                        
+                        # 1. Supervisors (Users)
+                        st.markdown("#### Supervisores")
+                        unique_excel_users = df['Supervisor'].unique()
+                        db_users = db.get_all_usuarios()
+                        db_user_names = db_users['nombre'].tolist() if not db_users.empty else []
+                        
+                        col_u1, col_u2 = st.columns([1, 1])
+                        
+                        for u_excel in unique_excel_users:
+                            if u_excel not in st.session_state['entity_mapping']['users']:
+                                # Auto-match exact
+                                if u_excel in db_user_names:
+                                    st.session_state['entity_mapping']['users'][u_excel] = {'action': 'match', 'target': u_excel}
+                                else:
+                                    # Fuzzy
+                                    best_match = None
+                                    highest_score = 0
+                                    for db_u in db_user_names:
+                                        score = similar(u_excel, db_u)
+                                        if score > highest_score:
+                                            highest_score = score
+                                            best_match = db_u
+                                    
+                                    if highest_score > 0.8:
+                                        st.session_state['entity_mapping']['users'][u_excel] = {'action': 'fuzzy', 'target': best_match, 'score': highest_score}
+                                    else:
+                                        st.session_state['entity_mapping']['users'][u_excel] = {'action': 'new', 'target': u_excel}
+                
+                        # Render User Resolution UI
+                        with st.container(border=True):
+                            for u_excel, status in st.session_state['entity_mapping']['users'].items():
+                                c1, c2, c3 = st.columns([2, 2, 2])
+                                c1.write(f"Excel: **{u_excel}**")
+                                
+                                options = ["Crear Nuevo", f"Mapear a: {status.get('target', '')}"] if status['action'] == 'fuzzy' else ["Crear Nuevo"]
+                                options.extend([f"Mapear a: {n}" for n in db_user_names])
+                                
+                                # Determine index
+                                idx = 0
+                                if status['action'] == 'match':
+                                     idx = options.index(f"Mapear a: {status['target']}") if f"Mapear a: {status['target']}" in options else 0
+                                elif status['action'] == 'fuzzy':
+                                     idx = 1 # "Mapear a: target"
+                                
+                                choice = c2.selectbox(f"Acción para '{u_excel}'", options, index=idx, key=f"act_u_{u_excel}")
+                                
+                                if "Crear Nuevo" in choice:
+                                     st.session_state['entity_mapping']['users'][u_excel]['final_action'] = 'create'
+                                     c3.warning("Se creará usuario. (Faltarán datos)")
+                                else:
+                                     target = choice.split(": ")[1]
+                                     st.session_state['entity_mapping']['users'][u_excel]['final_action'] = 'map'
+                                     st.session_state['entity_mapping']['users'][u_excel]['final_target'] = target
+                                     c3.success(f"Mapeado a ID existente")
+                
+                        # 2. Providers
+                        st.markdown("#### Proveedores")
+                        unique_excel_provs = df['Proveedor'].unique()
+                        db_provs = db.get_all_proveedores()
+                        db_prov_names = db_provs['nombre_rz'].tolist() if not db_provs.empty else []
+                        
+                        for p_excel in unique_excel_provs:
+                            if p_excel not in st.session_state['entity_mapping']['providers']:
+                                if p_excel in db_prov_names:
+                                     st.session_state['entity_mapping']['providers'][p_excel] = {'action': 'match', 'target': p_excel}
+                                else:
+                                    best_match = None
+                                    highest_score = 0
+                                    for db_p in db_prov_names:
+                                        score = similar(p_excel, db_p)
+                                        if score > highest_score:
+                                            highest_score = score
+                                            best_match = db_p
+                                    
+                                    if highest_score > 0.8:
+                                         st.session_state['entity_mapping']['providers'][p_excel] = {'action': 'fuzzy', 'target': best_match}
+                                    else:
+                                         st.session_state['entity_mapping']['providers'][p_excel] = {'action': 'new', 'target': p_excel}
+                
+                        # Render Provider UI
+                        with st.container(border=True):
+                             for p_excel, status in st.session_state['entity_mapping']['providers'].items():
+                                c1, c2, c3 = st.columns([2, 2, 2])
+                                c1.write(f"Excel: **{p_excel}**")
+                                
+                                options = ["Crear Nuevo", f"Mapear a: {status.get('target', '')}"] if status['action'] == 'fuzzy' else ["Crear Nuevo"]
+                                options.extend([f"Mapear a: {n}" for n in db_prov_names])
+                                
+                                idx = 0
+                                if status['action'] == 'match':
+                                     idx = options.index(f"Mapear a: {status['target']}") if f"Mapear a: {status['target']}" in options else 0
+                                elif status['action'] == 'fuzzy':
+                                     idx = 1
+                                
+                                choice = c2.selectbox(f"Acción para '{p_excel}'", options, index=idx, key=f"act_p_{p_excel}")
+                                
+                                if "Crear Nuevo" in choice:
+                                     st.session_state['entity_mapping']['providers'][p_excel]['final_action'] = 'create'
+                                     c3.warning("Se creará proveedor. (NIT Pendiente)")
+                                else:
+                                     target = choice.split(": ")[1]
+                                     st.session_state['entity_mapping']['providers'][p_excel]['final_action'] = 'map'
+                                     st.session_state['entity_mapping']['providers'][p_excel]['final_target'] = target
+                                     c3.success("Mapeado a existente")
+        
+    c_nav1, c_nav2 = st.columns(2)
+    
+    if c_nav1.button("⬅️ Atrás"):
+        st.session_state['upload_stage'] = 0
+        st.rerun()
+    if c_nav2.button("Verificar Contratos y Posiciones ➡️"):
+            st.session_state['upload_stage'] = 2
+            st.rerun()
+
+    # --- Stage 2: Integrity Check ---
+    elif st.session_state['upload_stage'] == 2:
+        st.subheader("Verificación de Contratos y Posiciones")
+        df = st.session_state['excel_data']
+        
+        if 'conflicts' not in st.session_state:
+            st.session_state['conflicts'] = []
+            
+            # Analyze Data
+            conflicts = []
+            
+            # Group by Contract
+            for n_contrato, group in df.groupby('N° de contrato'):
+                existing_c = db.get_contrato_by_n_contrato(n_contrato)
+                
+                if existing_c:
+                    # Check Contract Fields
+                    excel_row = group.iloc[0]
+                    
+                    # Resolve IDs for comparison (Simulated)
+                    u_map = st.session_state['entity_mapping']['users'][excel_row['Supervisor']]
+                    p_map = st.session_state['entity_mapping']['providers'][excel_row['Proveedor']]
+                    
+                    target_u_name = u_map['final_target'] if u_map.get('final_action') == 'map' else excel_row['Supervisor']
+                    target_p_name = p_map['final_target'] if p_map.get('final_action') == 'map' else excel_row['Proveedor']
+                    
+                    # Detect differences
+                    diffs = []
+                    if str(existing_c['objeto']) != str(excel_row['Objeto contractual']): diffs.append('Objeto')
+                    if str(existing_c['concepto_pc']) != str(excel_row['N° concepto precontractual']): diffs.append('Concepto PC')
+                    
+                    if diffs:
+                        conflicts.append({
+                            'type': 'Contrato',
+                            'key': n_contrato,
+                            'diffs': diffs,
+                            'action': 'update' # Default
+                        })
+                
+                # Check Positions
+                for idx, row in group.iterrows():
+                    # Check if position exists
+                    cid = existing_c['id_contrato'] if existing_c else None
+                    if cid:
+                        existing_p = db.get_posicion_by_keys(cid, row['Posición'])
+                        if existing_p:
+                            p_diffs = []
+                            if float(existing_p['valor_posicion']) != float(row['Valor total']): p_diffs.append(f"Valor: {existing_p['valor_posicion']} vs {row['Valor total']}")
+                            if normalize_text(existing_p['rpc']) != normalize_text(row['RPC']): p_diffs.append('RPC')
+                            
+                            if p_diffs:
+                                conflicts.append({
+                                    'type': 'Posición',
+                                    'key': f"{n_contrato} - Pos {row['Posición']}",
+                                    'diffs': p_diffs,
+                                    'action': 'update',
+                                    'raw_row_idx': idx
+                                })
+
+            st.session_state['conflicts'] = conflicts
+
+        # Display Summary
+        st.write(f"Total registros en Excel: {len(df)}")
+        st.write(f"Conflictos detectados: {len(st.session_state['conflicts'])}")
+        
+        if st.session_state['conflicts']:
+            st.warning("Se encontraron diferencias en registros existentes. Por favor revise:")
+            for i, conf in enumerate(st.session_state['conflicts']):
+                c1, c2, c3 = st.columns([2, 3, 2])
+                c1.write(f"**{conf['type']}**: {conf['key']}")
+                c2.write(f"Diferencias: {', '.join(conf['diffs'])}")
+                act = c3.selectbox("Acción", ["Actualizar", "Ignorar (Mantener DB)"], key=f"conf_{i}")
+                st.session_state['conflicts'][i]['action'] = 'update' if act == 'Actualizar' else 'ignore'
+        else:
+            st.success("Todo parece correcto. Los registros nuevos se crearán y los existentes idénticos se ignorarán.")
+
+        c_nav1, c_nav2 = st.columns(2)
+        if c_nav1.button("⬅️ Atrás"):
+            st.session_state['upload_stage'] = 1
+            st.rerun()
+        
+        if c_nav2.button("🚀 Ejecutar Carga Masiva"):
+                            # EXECUTION
+                            user_id = st.session_state['user']['id']
+                            progress_bar = st.progress(0)
+                            status_text = st.empty()
+                            
+                            # 1. Process Users & Providers
+                            user_cache = {} 
+                            prov_cache = {} 
+                            
+                            db_u = db.get_all_usuarios()
+                            db_p = db.get_all_proveedores()
+                            
+                            for _, r in db_u.iterrows(): user_cache[r['nombre']] = r['id_usuario']
+                            for _, r in db_p.iterrows(): prov_cache[r['nombre_rz']] = r['id_proveedor']
+                            
+                            for u_excel, settings in st.session_state['entity_mapping']['users'].items():
+                                if settings.get('final_action') == 'map':
+                                    user_cache[u_excel] = user_cache.get(settings['final_target'])
+                                else:
+                                     base_user = u_excel.lower().replace(" ", ".")
+                                     if db.create_usuario(u_excel, "Supervisor (Importado)", base_user, "123456", "supervisor", "", ""):
+                                         new_u = db.check_login(base_user, "123456")
+                                         user_cache[u_excel] = new_u['id_usuario']
+                            
+                            for p_excel, settings in st.session_state['entity_mapping']['providers'].items():
+                                if settings.get('final_action') == 'map':
+                                    prov_cache[p_excel] = prov_cache.get(settings['final_target'])
+                                else:
+                                    if db.create_proveedor(p_excel, "PENDIENTE"):
+                                        new_ps = db.get_all_proveedores()
+                                        pid = new_ps[new_ps['nombre_rz'] == p_excel].iloc[0]['id_proveedor']
+                                        prov_cache[p_excel] = pid
+                
+                            # 2. Process Contracts & Positions
+                            total_rows = len(df)
+                            contract_cache = {} 
+                            
+                            for idx, row in df.iterrows():
+                                progress_bar.progress((idx + 1) / total_rows)
+                                status_text.text(f"Procesando fila {idx+1}/{total_rows}...")
+                                
+                                uid = user_cache.get(row['Supervisor'])
+                                pid = prov_cache.get(row['Proveedor'])
+                                
+                                if not uid or not pid:
+                                    continue
+                                
+                                n_contrato = str(row['N° de contrato'])
+                                
+                                if n_contrato not in contract_cache:
+                                    existing_c = db.get_contrato_by_n_contrato(n_contrato)
+                                    if not existing_c:
+                                        cid = db.create_contrato(pid, uid, row['N° concepto precontractual'], n_contrato, row['Objeto contractual'])
+                                        contract_cache[n_contrato] = cid
+                                    else:
+                                        cid = existing_c['id_contrato']
+                                        contract_cache[n_contrato] = cid
+                                        conf = next((c for c in st.session_state['conflicts'] if c['key'] == n_contrato), None)
+                                        if conf and conf['action'] == 'update':
+                                            db.update_contrato(cid, n_contrato, row['Objeto contractual'], pid, uid, user_id)
+                
+                                cid = contract_cache[n_contrato]
+                                pos_num = row['Posición']
+                                existing_p = db.get_posicion_by_keys(cid, pos_num)
+                                val_pos = row['Valor total']
+                                
+                                if not existing_p:
+                                    db.create_posicion(
+                                        cid, pos_num, row['Vigencia'], row['RPC'], row['CDP'], 
+                                        row['Área funcional'], row['Producto'], row['Fondo'], 
+                                        row['CCPET'], row['Entidad'], row['Actividad'], val_pos
+                                    )
+                                else:
+                                    conf = next((c for c in st.session_state['conflicts'] if c['key'] == f"{n_contrato} - Pos {pos_num}"), None)
+                                    if conf and conf['action'] == 'update':
+                                        db.update_posicion(
+                                            existing_p['id_posicion'], row['Vigencia'], row['RPC'], row['CDP'], 
+                                            row['Área funcional'], row['Producto'], row['Fondo'], 
+                                            row['CCPET'], row['Entidad'], row['Actividad'], val_pos, user_id
+                                        )
+                
+                            st.success("¡Carga masiva completada exitosamente!")
+                            time.sleep(2)
+                            st.session_state.pop('upload_stage', None)
+                            st.session_state.pop('excel_data', None)
+                            st.rerun()
+
 
 def view_dashboard():
     # Year Selection
@@ -469,13 +814,13 @@ def view_reports():
         descripcion = st.text_area("Descripción")
         
         if st.form_submit_button("Registrar Reporte"):
-            if cantidad_monetaria > 0:
+            if cantidad_monetaria >= 0:
                 db.create_reporte(pos_id, user['id'], mes, anio, cantidad_monetaria, unidades, cantidad_fisica, descripcion)
                 st.success("Pago registrado exitosamente.")
                 time.sleep(1)
                 st.rerun()
             else:
-                st.error("La cantidad monetaria debe ser mayor a 0.")
+                st.error("La cantidad monetaria debe ser mayor o igual a 0.")
 
     # View/Delete Previous Reports for this Position
     st.subheader("Historial de Pagos (Posición Actual)")
@@ -794,7 +1139,7 @@ else:
         menu_options.append("Gestión Contratos") # Create Contract
         
     if st.session_state['user']['rol'] == 'admin':
-        menu_options.extend(["Gestión Usuarios", "Gestión Proveedores", "Borrar / Editar"])
+        menu_options.extend(["Gestión Usuarios", "Gestión Proveedores", "Borrar / Editar", "Carga Masiva"])
         
     selection = st.sidebar.radio("Navegación", menu_options)
     
@@ -816,3 +1161,5 @@ else:
         view_history()
     elif selection == "Borrar / Editar":
         view_edit_delete()
+    elif selection == "Carga Masiva":
+        view_mass_upload()

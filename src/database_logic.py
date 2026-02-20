@@ -242,7 +242,7 @@ def get_all_usuarios():
 
 def get_all_proveedores():
     conn = get_connection()
-    df = pd.read_sql_query("SELECT * FROM proveedor WHERE borrado = 0", conn)
+    df = pd.read_sql_query("SELECT nombre_rz, cc_nit FROM proveedor WHERE borrado = 0", conn)
     conn.close()
     return df
 
@@ -448,6 +448,33 @@ def get_full_history(start_date=None, end_date=None, user_id=None, contract_code
     df = pd.read_sql_query(query, conn, params=params)
     conn.close()
     return df
+
+def get_contrato_by_n_contrato(n_contrato):
+    conn = get_connection()
+    c = conn.cursor()
+    # Join with User and Provider to get names for comparison if needed
+    query = """
+    SELECT c.*, u.nombre as supervisor_nombre, p.nombre_rz as proveedor_nombre 
+    FROM contrato c
+    LEFT JOIN usuario u ON c.id_usuario = u.id_usuario
+    LEFT JOIN proveedor p ON c.id_proveedor = p.id_proveedor
+    WHERE c.n_contrato = ? AND c.borrado = 0
+    """
+    c.execute(query, (n_contrato,))
+    row = c.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def get_posicion_by_keys(id_contrato, numero, rpc=None):
+    # Try to find by contract_id and number (assuming number is unique within contract)
+    # If not, we might need to fallback to RPC, but let's stick to number as primary ID from excel
+    conn = get_connection()
+    c = conn.cursor()
+    query = "SELECT * FROM posicion WHERE id_contrato = ? AND numero = ? AND borrado = 0"
+    c.execute(query, (id_contrato, numero))
+    row = c.fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 # --- Update (Delete/Modify) ---
 def update_posicion(id_posicion, vigencia, rpc, cdp, meta_area, proy_prod, fondo, cppet, entidad, actividad, valor, usuario_modificador):
