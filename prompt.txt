@@ -261,4 +261,4 @@ Instrucciones adicionales:
 
 4. Posiciones : Añade las posiciones con la información disponible y asocialas a cada contrato según corresponda. El usuario debe poder verificar y editar la información antes de guardarla. Para los posiciones que ya existan en la base de datos se debe comparar si tienen la misma información, si está todo igual se ignoran, si difieren en algún dato debes generar la advertencia y debes permitir al usuario decidir si quiere o no actualizar la información.
 
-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
+
