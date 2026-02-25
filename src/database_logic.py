@@ -242,7 +242,7 @@ def get_all_usuarios():
 
 def get_all_proveedores():
     conn = get_connection()
-    df = pd.read_sql_query("SELECT nombre_rz, cc_nit FROM proveedor WHERE borrado = 0", conn)
+    df = pd.read_sql_query("SELECT id_proveedor, nombre_rz, cc_nit FROM proveedor WHERE borrado = 0", conn)
     conn.close()
     return df
 
